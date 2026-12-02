@@ -43,3 +43,20 @@ ln -sf ~/claude-config/herdr/config.toml ~/.config/herdr/config.toml
   }
 ]
 ```
+
+On `/clear` it resets the names: a `SessionStart` hook clears the pane's name and title and, if the pane is alone in its tab, puts the tab back to its number, even when you named them yourself. The new conversation is then named afresh:
+
+```json
+"SessionStart": [
+  {
+    "matcher": "^clear$",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "f=\"$HOME/.claude/herdr/auto-name.py\"; [ -x \"$f\" ] && \"$f\" --reset; exit 0",
+        "timeout": 10
+      }
+    ]
+  }
+]
+```

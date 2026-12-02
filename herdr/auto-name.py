@@ -9,6 +9,11 @@ a name you give the pane always replaces. Both names come from one Claude Haiku
 call, given the recent conversation of every Claude pane in the tab and the
 title of the rest. Set `tabs = false` or `panes = false` in auto-name.toml,
 next to this script, to turn either off.
+
+Run with --reset as a SessionStart hook on /clear. It clears the pane's name
+and title and, when the pane is alone in its tab, puts the tab back to its
+number, including names you gave them yourself, so the new conversation gets
+named afresh.
 """
 
 import contextlib
@@ -186,9 +191,14 @@ def claim_pane(pane):
     return True
 
 
+def session_of(pane):
+    return (pane.get("agent_session") or {}).get("value")
+
+
 def run():
     pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
     tab = herdr("tab", "get", pane["tab_id"])["tab"]
+    session = session_of(pane)
     if pane.get("label") and pane.get("title"):
         herdr("pane", "report-metadata", pane["pane_id"], "--source", METADATA_SOURCE, "--clear-title")
     name_tab = enabled("tabs") and claim_tab(tab)
@@ -196,6 +206,8 @@ def run():
     if not name_tab and not name_pane:
         return
     names = ask_haiku(tab_context(tab, pane["pane_id"]))
+    if session_of(herdr("pane", "get", pane["pane_id"])["pane"]) != session:
+        return  # /clear started a new conversation while Haiku was naming the old one
 
     if name_pane and names.get("pane"):
         herdr(
@@ -217,6 +229,22 @@ def run():
         herdr("tab", "rename", tab["tab_id"], names["tab"])
 
 
+def reset():
+    pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
+    tab = herdr("tab", "get", pane["tab_id"])["tab"]
+    herdr("pane", "report-metadata", pane["pane_id"], "--source", METADATA_SOURCE, "--clear-title")
+    if pane.get("label"):
+        herdr("pane", "rename", pane["pane_id"], "--clear")
+    with locked_state(PANES_FILE) as state:
+        state.pop(pane["pane_id"], None)
+    if tab["pane_count"] != 1:
+        return
+    with locked_state(TABS_FILE) as state:
+        state.pop(tab["tab_id"], None)
+    if tab["label"] != str(tab["number"]):
+        herdr("tab", "rename", tab["tab_id"], str(tab["number"]))
+
+
 def enabled(feature):
     try:
         with open(SETTINGS_FILE, "rb") as f:
@@ -225,7 +253,10 @@ def enabled(feature):
         return True
 
 
-if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID") or not (enabled("tabs") or enabled("panes")):
+resetting = "--reset" in sys.argv[1:]
+if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
+    sys.exit(0)
+if not resetting and not (enabled("tabs") or enabled("panes")):
     sys.exit(0)
 
 os.makedirs(STATE_DIR, exist_ok=True)
@@ -236,7 +267,7 @@ if os.fork() == 0:
     for fd in (0, 1, 2):
         os.dup2(devnull, fd)
     try:
-        run()
+        reset() if resetting else run()
     except Exception:
         with open(LOG_FILE, "a", encoding="utf-8") as log:
             log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {traceback.format_exc()}\n")
