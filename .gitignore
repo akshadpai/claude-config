@@ -18,3 +18,5 @@ herdr/auto-name.toml
 
 # Auto-synced from claude.ai by Claude Code
 skills/synced/
+
+__pycache__/
