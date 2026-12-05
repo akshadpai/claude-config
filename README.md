@@ -60,3 +60,7 @@ On `/clear` it resets the names: a `SessionStart` hook clears the pane's name an
   }
 ]
 ```
+
+## Usage review
+
+`/usage-review` reviews recent Claude Code use from the local transcripts and suggests improvements, including proposed edits to `CLAUDE.md` files, memory and settings. It re-runs every 30 minutes by default; pass an interval such as `2h`, `--once` for a single run, or `--stop` to cancel. Its state, reports and proposal log live outside the repo in `~/.local/state/usage-review/`.
