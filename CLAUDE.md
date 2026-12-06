@@ -33,6 +33,10 @@ Guidelines:
 
 Before pushing to an existing PR branch, fetch and integrate the remote branch first. The user and other sessions update PR branches on GitHub, through the "Update branch" button and parallel sessions. Never force-push over them.
 
+## Commits
+
+Don't flag or amend a `Co-Authored-By` trailer for naming a different Claude model.
+
 ## Comments
 
 - Keep PR comments and Linear comments short and easy to digest.
