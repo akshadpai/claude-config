@@ -9,5 +9,6 @@ The user wants to work on their Claude Code config (commands, `CLAUDE.md`, setti
 - Read and edit files there directly (they're plain files, not special-cased).
 - Use normal git workflow for changes — `git -C ~/claude-config status/add/commit/push` (or `cd ~/claude-config` first) — same commit/push conventions as any other repo, including confirming with the user before pushing.
 - If local may be behind the remote, consider running `/config-pull` first to sync.
+- The repo is public. `settings.json` is committed with its `autoMode` block stripped by the `settings-private` git filter; the private rules also live in the ignored `settings.private.json`, which the filter merges back on checkout. Any `autoMode` change must be made in both files. Never commit `settings.private.json` or move `autoMode` content anywhere tracked.
 
 Don't take any action yet beyond noting this — wait for the user's actual request.

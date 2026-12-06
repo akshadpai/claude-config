@@ -4,6 +4,10 @@
 !README.md
 !statusline.sh
 !CLAUDE.md
+!.gitattributes
+!settings.json
+!hooks/
+!hooks/**
 !commands/
 !commands/**
 !herdr/
