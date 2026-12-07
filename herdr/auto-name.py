@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Name the current Herdr tab and pane after what they are working on.
+"""Name the current Herdr tab and pane after what they are working on, in
+Herdr TUI or the Herdr app.
 
 Run as a Claude Code Stop hook. It returns at once and does the work in a
 detached child, so Claude never waits on it. A tab is named only while its
@@ -10,6 +11,10 @@ call, given the recent conversation of every Claude pane in the tab and the
 title of the rest. Set `tabs = false` or `panes = false` in auto-name.toml,
 next to this script, to turn either off.
 
+The Herdr app has no display-only pane title, so there the pane's name is
+set instead, and only while the pane has no name or still has the one this
+script gave it.
+
 Run with --reset as a SessionStart hook on /clear. It clears the pane's name
 and title and, when the pane is alone in its tab, puts the tab back to its
 number, including names you gave them yourself, so the new conversation gets
@@ -18,7 +23,6 @@ named afresh.
 
 import contextlib
 import fcntl
-import glob
 import json
 import os
 import re
@@ -28,6 +32,8 @@ import tempfile
 import time
 import tomllib
 import traceback
+
+from backend import NotInApp, claude_transcript, detect
 
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "auto-name.toml")
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "herdr-auto-name")
@@ -63,12 +69,6 @@ name the group from the other panes.
 {context}"""
 
 
-def herdr(*args):
-    result = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=10)
-    result.check_returncode()
-    return json.loads(result.stdout)["result"] if result.stdout.strip() else None
-
-
 def render_transcript(path):
     lines = []
     for raw in open(path, encoding="utf-8"):
@@ -94,29 +94,26 @@ def render_transcript(path):
     return "\n".join(lines)
 
 
-def tab_context(tab, pane_id):
+def tab_context(backend, pane_id):
     others = []
     current = ""
-    for pane in herdr("pane", "list", "--workspace", tab["workspace_id"])["panes"]:
-        if pane["tab_id"] != tab["tab_id"]:
-            continue
-        session = (pane.get("agent_session") or {}).get("value")
-        transcripts = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session}.jsonl")) if session else []
-        if transcripts:
-            body = render_transcript(transcripts[0])[-CHARS_PER_PANE:]
+    for pane in backend.tab_panes():
+        transcript = claude_transcript(pane.session)
+        if transcript:
+            body = render_transcript(transcript)[-CHARS_PER_PANE:]
         else:
-            body = f"Terminal title: {pane.get('terminal_title_stripped') or pane.get('agent') or 'shell'}"
-        if pane["pane_id"] == pane_id:
+            body = f"Terminal title: {pane.title or pane.agent or 'shell'}"
+        if pane.id == pane_id:
             current = f"<current_pane>\n{body}\n</current_pane>"
         else:
-            name = (pane.get("label") or pane.get("title") or "").replace('"', "'")
+            name = (pane.label or pane.auto_title or "").replace('"', "'")
             attribute = f' name="{name}"' if name else ""
             others.append(f"<other_pane{attribute}>\n{body}\n</other_pane>")
     return "\n\n".join([*others, current])
 
 
 def ask_haiku(context):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
     result = subprocess.run(
         [
             "claude",
@@ -171,78 +168,73 @@ def locked_state(path):
 def claim_tab(tab):
     """Reserve this tab for a rename. Returns False if it isn't ours to rename yet."""
     with locked_state(TABS_FILE) as state:
-        entry = state.get(tab["tab_id"]) or {}
-        if not tab["label"].isdigit() and tab["label"] != entry.get("label"):
+        entry = state.get(tab.id) or {}
+        if not tab.label.isdigit() and tab.label != entry.get("label"):
             return False
         if time.time() - entry.get("claimed_at", 0) < MIN_SECONDS_BETWEEN_RENAMES:
             return False
-        state[tab["tab_id"]] = {"label": tab["label"], "claimed_at": time.time()}
+        state[tab.id] = {"label": tab.label, "claimed_at": time.time()}
     return True
+
+
+def pane_entry(state, pane_id):
+    """A pane's record: when it was last claimed, and in the app the name this script gave it."""
+    entry = state.get(pane_id) or {}
+    return entry if isinstance(entry, dict) else {"claimed_at": entry}
 
 
 def claim_pane(pane):
     """Reserve this pane for a new title. A pane you named keeps your name, so it never needs one."""
-    if pane.get("label"):
-        return False
     with locked_state(PANES_FILE) as state:
-        if time.time() - state.get(pane["pane_id"], 0) < MIN_SECONDS_BETWEEN_RENAMES:
+        entry = pane_entry(state, pane.id)
+        if pane.label and pane.label != entry.get("title"):
             return False
-        state[pane["pane_id"]] = time.time()
+        if time.time() - entry.get("claimed_at", 0) < MIN_SECONDS_BETWEEN_RENAMES:
+            return False
+        state[pane.id] = {**entry, "claimed_at": time.time()}
     return True
 
 
-def session_of(pane):
-    return (pane.get("agent_session") or {}).get("value")
-
-
-def run():
-    pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
-    tab = herdr("tab", "get", pane["tab_id"])["tab"]
-    session = session_of(pane)
-    if pane.get("label") and pane.get("title"):
-        herdr("pane", "report-metadata", pane["pane_id"], "--source", METADATA_SOURCE, "--clear-title")
+def run(backend):
+    pane = backend.own_pane()
+    tab = backend.tab()
+    session = pane.session
+    if pane.label and pane.auto_title:
+        backend.clear_pane_title(pane, METADATA_SOURCE)
     name_tab = enabled("tabs") and claim_tab(tab)
-    name_pane = enabled("panes") and claim_pane(pane)
+    name_pane = enabled("panes") and backend.names_known and claim_pane(pane)
     if not name_tab and not name_pane:
         return
-    names = ask_haiku(tab_context(tab, pane["pane_id"]))
-    if session_of(herdr("pane", "get", pane["pane_id"])["pane"]) != session:
+    names = ask_haiku(tab_context(backend, pane.id))
+    backend = backend.fresh()
+    if backend.pane(pane.id).session != session:
         return  # /clear started a new conversation while Haiku was naming the old one
 
     if name_pane and names.get("pane"):
-        herdr(
-            "pane",
-            "report-metadata",
-            pane["pane_id"],
-            "--source",
-            METADATA_SOURCE,
-            "--agent",
-            "claude",
-            "--title",
-            names["pane"],
-        )
+        if backend.kind == "app":
+            # The app has only the pane's name, so remember it as ours.
+            with locked_state(PANES_FILE) as state:
+                state[pane.id] = {**pane_entry(state, pane.id), "title": names["pane"]}
+        backend.set_pane_title(pane, names["pane"], METADATA_SOURCE)
 
-    current = herdr("tab", "get", tab["tab_id"])["tab"]["label"]
-    if name_tab and names.get("tab") and current == tab["label"] and names["tab"] != current:
+    current = backend.tab().label
+    if name_tab and names.get("tab") and current == tab.label and names["tab"] != current:
         with locked_state(TABS_FILE) as state:
-            state[tab["tab_id"]] = {**state.get(tab["tab_id"], {}), "label": names["tab"]}
-        herdr("tab", "rename", tab["tab_id"], names["tab"])
+            state[tab.id] = {**state.get(tab.id, {}), "label": names["tab"]}
+        backend.rename_tab(tab, names["tab"])
 
 
-def reset():
-    pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
-    tab = herdr("tab", "get", pane["tab_id"])["tab"]
-    herdr("pane", "report-metadata", pane["pane_id"], "--source", METADATA_SOURCE, "--clear-title")
-    if pane.get("label"):
-        herdr("pane", "rename", pane["pane_id"], "--clear")
+def reset(backend):
+    pane = backend.own_pane()
+    tab = backend.tab()
+    backend.reset_pane_name(pane, METADATA_SOURCE)
     with locked_state(PANES_FILE) as state:
-        state.pop(pane["pane_id"], None)
-    if tab["pane_count"] != 1:
+        state.pop(pane.id, None)
+    if tab.pane_count != 1:
         return
     with locked_state(TABS_FILE) as state:
-        state.pop(tab["tab_id"], None)
-    if tab["label"] != str(tab["number"]):
-        herdr("tab", "rename", tab["tab_id"], str(tab["number"]))
+        state.pop(tab.id, None)
+    backend.reset_tab_name(tab)
 
 
 def enabled(feature):
@@ -254,7 +246,8 @@ def enabled(feature):
 
 
 resetting = "--reset" in sys.argv[1:]
-if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_PANE_ID"):
+backend = detect(timeout=10)
+if backend is None:
     sys.exit(0)
 if not resetting and not (enabled("tabs") or enabled("panes")):
     sys.exit(0)
@@ -267,7 +260,9 @@ if os.fork() == 0:
     for fd in (0, 1, 2):
         os.dup2(devnull, fd)
     try:
-        reset() if resetting else run()
+        reset(backend) if resetting else run(backend)
+    except NotInApp:
+        pass  # a terminal outside the app's tabs, such as one from `hc run`: nothing to name
     except Exception:
         with open(LOG_FILE, "a", encoding="utf-8") as log:
             log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {traceback.format_exc()}\n")

@@ -23,9 +23,9 @@ Typing `/done` is the go-ahead. Don't ask for confirmation, offer options, or wa
    4. Remove the worktree with `git worktree remove <path>` from the repo root. Add `--force` only when the only files left are the untracked setup copies from step 1. If step 1 found uncommitted or unpushed work, skip this step and the next, and keep the worktree.
    5. Delete the branch with `git branch -D <branch>`, but only if its PR is merged. Otherwise keep it.
 
-3. **Report.** Write a short summary: what was removed, stopped or reset, and what you left alone and why. If Claude is running in Herdr (`$HERDR_PANE_ID` is set), also send it with `herdr notification show "Done" --body "<summary>"`, because the summary disappears when the pane closes.
+3. **Report.** Write a short summary: what was removed, stopped or reset, and what you left alone and why. If Claude is running in Herdr TUI or the Herdr app (`~/.claude/herdr/backend.py env` prints `tui` or `app`, not `none`), also send it with `~/.claude/herdr/backend.py notify "Done" "<summary>"`, because the summary disappears when the pane closes.
 
-4. **Close the pane** with `herdr pane close "$HERDR_PANE_ID"`, as the very last action. Skip it if:
+4. **Close the pane** with `~/.claude/herdr/backend.py close-self`, as the very last action. Skip it if:
    - `$ARGUMENTS` contains `--keep-pane`,
-   - `$HERDR_PANE_ID` isn't set, or
+   - `~/.claude/herdr/backend.py env` printed `none` (not running in either Herdr), or
    - any step above failed, or kept a worktree because of uncommitted or unpushed work. Leave the pane open so the user can see why.
