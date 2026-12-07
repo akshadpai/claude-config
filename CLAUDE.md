@@ -74,6 +74,7 @@ When creating a worktree:
 
 # Working style
 
+- **Subagents run on Opus.** A subagent that implements, reviews, tests or fixes uses Opus unless I name another model.
 - **A question is not a go-ahead.** Questions like "should we…", "is it easy?", "are we ready to implement?" or "is this true?" get an answer only. Edit files, create branches, or commit only after an explicit instruction to.
 - **Number findings, options and review comments.** The user replies by number, such as "do no. 3".
 
