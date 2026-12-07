@@ -28,7 +28,13 @@ Run the script with `--check`. It prints how many prompts the user typed since t
 
 1. Run the script with no flags. It prints the window, activity by project, day and hour, responses and tokens per model, `/model` and effort switches, peak context per session, slash commands, tools, tool calls the user rejected, and up to 150 of the user's prompts. Pass `--hours N` instead when the user asks about a specific period.
 2. Read the previous report it names, and `proposals.md`. They tell you what has already been suggested, what the user accepted or declined, and what's still pending.
-3. Quota, on a subscription plan only (skip this for API-key or cloud-provider use): the transcripts don't record plan limits, and `/usage` output isn't saved. If `state.json` has no `quota` entry, or it's more than a day old, ask the user once in the report to paste their `/usage` numbers. When they do, save them in `state.json` as `"quota": "<what they pasted, with today's date>"`. Until then, don't claim they're under- or over-using their plan. Say it's unknown.
+3. Quota, on a subscription plan only (skip this for API-key or cloud-provider use): the transcripts don't record plan limits, and `/usage` output isn't saved. If `state.json` has no `quota` entry, or it's more than a day old, read `/usage` yourself when the session runs inside Herdr (`$HERDR_PANE_ID` is set):
+   1. Find your own pane: `herdr pane list`, matching `agent_session.value` to this session's id. `$HERDR_PANE_ID` can be stale after `/clear`; `herdr pane current` shows the pane id directly.
+   2. `herdr pane split --pane <own> --direction down --cwd <a folder Claude Code already trusts, such as the session's working directory> --no-focus`. The new pane id is at `result.pane.pane_id`. Don't start it in `~`: the home folder fails the trust check and `claude` exits.
+   3. `herdr pane run <new> "claude --model haiku"`, wait about 10 seconds, then `herdr pane send-text <new> "/usage"` and `herdr pane send-keys <new> enter`, and `herdr pane wait-output <new> --regex '%'`.
+   4. `herdr pane read <new> --source visible`, then `herdr pane close <new>`.
+
+   It shows the current session and weekly percentages, their reset times, and what contributes most to usage. Save them in `state.json` as `"quota": "<the numbers, with today's date>"`, and use the contributors list as evidence in the report. Outside Herdr, or if this fails, ask the user once in the report to paste their `/usage` numbers and save those instead. Until there are numbers, don't claim the user is under- or over-using their plan. Say it's unknown.
 4. Read the prompts. Look for:
    - **corrections** (no, don't, actually, I said, why did you),
    - **follow-ups that repeat across sessions** ("explain more simply", "did you test it?", "commit and push"),
