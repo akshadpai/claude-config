@@ -33,7 +33,7 @@ import time
 import tomllib
 import traceback
 
-from backend import claude_transcript, detect
+from backend import NotInApp, claude_transcript, detect
 
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "auto-name.toml")
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "herdr-auto-name")
@@ -261,6 +261,8 @@ if os.fork() == 0:
         os.dup2(devnull, fd)
     try:
         reset(backend) if resetting else run(backend)
+    except NotInApp:
+        pass  # a terminal outside the app's tabs, such as one from `hc run`: nothing to name
     except Exception:
         with open(LOG_FILE, "a", encoding="utf-8") as log:
             log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {traceback.format_exc()}\n")

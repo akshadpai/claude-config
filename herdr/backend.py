@@ -13,7 +13,8 @@ As a command, for use from Markdown commands:
     backend.py notify TITLE BODY   show a notification
     backend.py close-self          close the pane this runs in
 
-`notify` and `close-self` exit 1 with a message outside Herdr.
+`env` prints none for an `hc` terminal outside the app's tabs. `notify` and
+`close-self` exit 1 with a message outside Herdr.
 """
 
 import functools
@@ -28,6 +29,10 @@ SESSIONS_DIR = os.path.expanduser("~/.claude/sessions")
 
 class BackendError(RuntimeError):
     pass
+
+
+class NotInApp(BackendError):
+    """HC_TERMINAL_ID is set, but the terminal isn't in a Herdr app tab (such as one from `hc run`)."""
 
 
 def run_json(cmd, timeout=None, stdin=None):
@@ -381,7 +386,15 @@ class AppBackend:
         for tab, terminal in self._ls_terminals():
             if terminal["terminal"] == self.own_terminal:
                 return tab, terminal
-        raise BackendError(f"terminal {self.own_terminal} isn't in any Herdr app tab")
+        raise NotInApp(f"terminal {self.own_terminal} isn't in any Herdr app tab")
+
+    def in_app(self):
+        """Whether this terminal is in a Herdr app tab, not only an `hc` terminal."""
+        try:
+            self._own_tab_entry()
+        except NotInApp:
+            return False
+        return True
 
     def _doc_tab(self, tab_id):
         for space in self.layout_doc().get("spaces", []):
@@ -525,6 +538,8 @@ def main(argv):
     backend = detect()
     command = argv[0]
     if command == "env" and len(argv) == 1:
+        if backend and backend.kind == "app" and not backend.in_app():
+            backend = None
         print(backend.kind if backend else "none")
         return
     if {"notify": 3, "close-self": 1}.get(command) != len(argv):
