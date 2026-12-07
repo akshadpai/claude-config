@@ -39,7 +39,7 @@ Don't flag or amend a `Co-Authored-By` trailer for naming a different Claude mod
 
 ## Comments
 
-- Keep PR comments and Linear comments short and easy to digest.
+- Keep PR comments and Linear comments short and easy to digest: a reply to a review comment is one or two sentences.
 - When asked to change a comment that is already posted, edit it in place rather than posting another.
 - Don't post comments or replies to GitHub or Linear unless asked.
 
