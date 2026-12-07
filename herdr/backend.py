@@ -515,7 +515,8 @@ class AppBackend:
         self.app_do("pane.rename", pane=pane.id, name=title)
 
     def clear_pane_title(self, pane, source):
-        if pane.label:
+        # Without the layout document the name is unknown, so clear it anyway.
+        if pane.label or not self.names_known:
             self.app_do("pane.rename", pane=pane.id, name="")
 
     def reset_pane_name(self, pane, source):
