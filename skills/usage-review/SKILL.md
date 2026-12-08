@@ -1,7 +1,7 @@
 ---
 name: usage-review
-description: Review recent Claude Code usage from local session transcripts and suggest numbered improvements to prompts, model and effort choice, and how much of the subscription gets used, plus proposed edits to CLAUDE.md files, memory, settings, agents, skills and hooks. Re-runs every 30 minutes by default. Use for "review my Claude Code usage", "how can I use Claude better", or "/usage-review".
-argument-hint: "[interval like 30m or 2h | --once | --stop]"
+description: Review recent Claude Code usage from local session transcripts and suggest numbered improvements to prompts, model and effort choice, and how much of the subscription gets used, plus proposed edits to CLAUDE.md files, memory, settings, agents, skills and hooks. Re-runs every 30 minutes by default and stops after 8 hours. Use for "review my Claude Code usage", "how can I use Claude better", or "/usage-review".
+argument-hint: "[interval like 30m or 2h] [--for 4h] | --once | --stop"
 ---
 
 Review how the user has been using Claude Code since the last review, and suggest changes: to how they prompt, which model and effort they pick, how much of their plan they use, and to the config files that shape every session.
@@ -12,21 +12,24 @@ The data comes from `scripts/usage_stats.py` in this skill's folder. It reads th
 
 Read `$ARGUMENTS`:
 
-- **`--stop`**: find this skill's job with `CronList` (its prompt starts with `/usage-review --tick`), delete it with `CronDelete`, say so, and stop.
+- **`--stop`**: find this skill's job with `CronList` (its prompt starts with `/usage-review --tick`), delete it with `CronDelete`, remove `loop_until` from `state.json`, say so, and stop.
 - **`--tick`**: a scheduled run. Go to step 2.
 - **`--once`**: a single review with no schedule. Go to step 3.
-- **Empty, or an interval** such as `30m`, `1h` or `2h`: the interval defaults to `30m`. Check `CronList` for a job whose prompt starts with `/usage-review --tick`.
+- **Empty, or an interval** such as `30m`, `1h` or `2h`: the interval defaults to `30m`. `--for <duration>`, such as `--for 4h`, sets how long the loop runs. It defaults to `8h`. Check `CronList` for a job whose prompt starts with `/usage-review --tick`.
   - If there is none, create one with `CronCreate`. Use `*/N * * * *` for minutes and `0 */N * * *` for hours, and the prompt `/usage-review --tick`.
   - If there is one with a different interval, replace it.
-  - Tell the user the job id, the interval, that it ends with the session, and that `/usage-review --stop` cancels it. Then go to step 3.
+  - When you create or replace it, save the end time (now plus the duration) in `state.json` as `"loop_until"`.
+  - Tell the user the job id, the interval, when it stops (that time, or when the session ends if that's sooner), and that `/usage-review --stop` cancels it sooner. Then go to step 3.
 
 ## 2. Skip quiet ticks
+
+If `state.json` has a `loop_until` in the past, the loop is over. Delete the job as in `--stop`, remove `loop_until`, reply with one line, such as "Usage review loop ended after 8h.", and stop.
 
 Run the script with `--check`. It prints how many prompts the user typed since the last review. If that's fewer than 5, reply with one line, such as "Usage review: 3 new prompts since 14:30, nothing to review yet.", and stop. Don't run `--mark`, so the prompts carry over to the next tick.
 
 ## 3. Gather
 
-1. Run the script with no flags. It prints the window, activity by project, day and hour, responses and tokens per model, `/model` and effort switches, peak context per session, slash commands, tools, tool calls the user rejected, and up to 150 of the user's prompts. Pass `--hours N` instead when the user asks about a specific period.
+1. Run the script with no flags. It prints the window, activity by project, day and hour, responses and tokens per model, `/model` and effort switches, peak context per session, slash commands, tools, tool calls the user rejected, the commands Claude repeats and the tool errors it hits, and up to 150 of the user's prompts. Pass `--hours N` instead when the user asks about a specific period.
 2. Read the previous report it names, and `proposals.md`. They tell you what has already been suggested, what the user accepted or declined, and what's still pending.
 3. Quota, on a subscription plan only (skip this for API-key or cloud-provider use): the transcripts don't record plan limits, and `/usage` output isn't saved. If `state.json` has no `quota` entry, or it's more than a day old, read `/usage` yourself when the session runs inside Herdr (`$HERDR_PANE_ID` is set):
    1. Find your own pane: `herdr pane list`, matching `agent_session.value` to this session's id. `$HERDR_PANE_ID` can be stale after `/clear`; `herdr pane current` shows the pane id directly.
@@ -42,7 +45,8 @@ Run the script with `--check`. It prints how many prompts the user typed since t
    - **sessions that were restarted, interrupted, or switched model mid-task**.
 
    To see what Claude did just before a prompt, grep the transcript for it under `~/.claude/projects/*/<session id>*.jsonl`.
-5. Read the config those patterns point at:
+5. Read what Claude ran, under "Repeated commands" and "Tool errors". A command shape Claude retypes across many sessions, especially with small variations, is a script candidate. An error that repeats usually points at a missing instruction, such as reading a schema before querying, or a wrapper with the right flags. This needs a few days of data. On a tick, do it at most once a day: run the script with `--commands-hours 168`, and record the date in `state.json` as `"commands_reviewed"`.
+6. Read the config those patterns point at:
    - the global `~/.claude/CLAUDE.md`;
    - the `CLAUDE.md` files in the projects listed under "by project", including nested ones under the directories the sessions worked in;
    - memory in `memory/` inside the project's folder under `~/.claude/projects/`, the one named after the project path;
@@ -75,6 +79,7 @@ Candidates:
 - **settings.json**: a default model or effort the user keeps switching to. For permission prompts the user keeps approving, suggest `/fewer-permission-prompts` if it's available, instead of writing the allowlist here.
 - **Agents, skills and commands**: a new agent for delegation the user keeps asking for by hand, or a fix to a skill the user keeps correcting after it runs.
 - **Hooks**: for a rule that's already written down and still broken. A hook enforces it, where an instruction only advises.
+- **Scripts**: a command Claude retypes by hand across sessions becomes a script in the repo's scripts folder, plus one line in that repo's CLAUDE.md pointing to it. Agents won't find it otherwise. When the gain is unclear, offer to measure it: run the same task in subagents with and without the script, and compare time, tool calls and tokens.
 
 Rules for proposals:
 
