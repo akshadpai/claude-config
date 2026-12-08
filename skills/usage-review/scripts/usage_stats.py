@@ -2,14 +2,16 @@
 """Summarise Claude Code activity from local session transcripts.
 
 Reads ~/.claude/projects/**/*.jsonl (or $CLAUDE_CONFIG_DIR/projects) and prints
-activity, model and effort use, context size, rejected tool calls and the user's
-prompts for a time window. The window starts at the previous review's mark in
+activity, model and effort use, context size, rejected tool calls, the commands
+Claude ran and the tool errors it hit, and the user's prompts for a time window. The window starts at the previous review's mark in
 the state file, or 7 days ago when there is none.
 
   usage_stats.py            full summary since the last mark
   usage_stats.py --check    only the number of new prompts since the last mark
   usage_stats.py --mark     record now as the end of the reviewed window
   usage_stats.py --hours 24 full summary for the last 24 hours
+  usage_stats.py --commands-hours 168
+                            only repeated commands and tool errors, last 168 hours
 """
 import argparse
 import collections
@@ -18,6 +20,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -33,6 +36,24 @@ SELF_PROMPT = re.compile(r"^/?([\w-]+:)?usage-review\b")
 MODEL_SET = re.compile(r"Set model to `?([^`\n<]+?)`?(?: and|\n|$|<)")
 EFFORT_SET = re.compile(r"Set effort level to ([a-z]+)")
 DENIED = re.compile(r"^\s*The user doesn't want to proceed")
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SUBCOMMAND = re.compile(r"^[a-z][a-z0-9_-]*$")
+SEPARATOR = re.compile(r"^[();&|]+$")
+SKIP_PROGRAMS = {"cd", "echo", "printf", "true", "false", ":", "export", "local", "set"}
+# Keywords that start a segment whose next word is the real command.
+PREFIX_WORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "time",
+                "sudo", "env", "nohup", "exec", "command", "{"}
+# Keywords whose segment holds no command of its own.
+SKIP_SEGMENT = {"for", "case", "select", "function", "fi", "done", "esac", "}", "in"}
+# Programs whose second word is an argument, not a subcommand.
+NO_SUBCOMMAND = {"cat", "ls", "head", "tail", "grep", "rg", "find", "sed", "awk", "wc",
+                 "sort", "uniq", "rm", "mkdir", "cp", "mv", "touch", "sleep", "kill",
+                 "xargs", "test", "[", "diff", "less", "open", "which", "file", "stat",
+                 "basename", "dirname", "tee", "tr", "cut", "chmod", "ln", "du", "df"}
+# Programs with two levels of subcommands, as in `gh pr view`.
+TWO_LEVEL = {"gh", "gcloud", "aws", "az"}
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2[ \t]*(?=\n|$)", re.S)
+INLINE_SCRIPT = re.compile(r"\bpython3?\s+-c\b|\bpython3?\s+-(?=\s|$)|\bjq\b")
 
 
 def load_state():
@@ -109,6 +130,64 @@ def tool_label(name, tool_input):
     return name
 
 
+def command_shapes(command):
+    """The program and subcommand of each command in a Bash tool call."""
+    command = HEREDOC.sub(lambda m: "<<" + m.group(2) + m.group(3), command)
+    command = command.replace("\\\n", " ").replace("\n", " ; ")
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        tokens = re.sub(r"(&&|\|\||[;|&()])", r" \1 ", command).split()
+    segments, current = [], []
+    for tok in tokens:
+        if SEPARATOR.match(tok):
+            segments.append(current)
+            current = []
+        else:
+            current.append(tok)
+    segments.append(current)
+    shapes = []
+    for seg in segments:
+        while seg and (seg[0] in PREFIX_WORDS or ENV_ASSIGN.match(seg[0])):
+            seg = seg[1:]
+        if not seg or seg[0] in SKIP_SEGMENT:
+            continue
+        program = os.path.basename(seg[0]) or seg[0]
+        if program in SKIP_PROGRAMS or not re.match(r"^[\w.+-]+$", program):
+            continue
+        words = [program]
+        if program not in NO_SUBCOMMAND:
+            for word in seg[1:3 if program in TWO_LEVEL else 2]:
+                if not SUBCOMMAND.match(word):
+                    break
+                words.append(word)
+        shapes.append(" ".join(words))
+    return shapes
+
+
+def inline_script_key(command):
+    """A normalised key for a python3 -c / python3 - / jq script, or None."""
+    m = INLINE_SCRIPT.search(command)
+    if not m:
+        return None
+    body = re.sub(r"\d+", "N", command[m.start():])
+    return " ".join(body.split())[:200]
+
+
+def error_key(name, content):
+    """The normalised first line of a failed tool result, or None to skip it."""
+    lines = [l.strip() for l in tool_result_text(content).splitlines() if l.strip()]
+    if not lines or DENIED.match(lines[0]) or lines[0].startswith("[Request interrupted"):
+        return None
+    first = re.sub(r"</?tool_use_error>", "", lines[0]).strip()
+    if re.fullmatch(r"Exit code \d+", first) and len(lines) > 1:
+        first = f"{first}: {lines[1]}"
+    first = re.sub(r"\d+", "N", first)[:100]
+    return f"{name}: {first}"
+
+
 def scan(since, until):
     root = os.path.join(CONFIG_DIR, "projects")
     files = [
@@ -133,6 +212,12 @@ def scan(since, until):
         "projects": collections.Counter(),
         "hours": collections.Counter(),
         "days": collections.Counter(),
+        "shapes": collections.Counter(),
+        "shape_sessions": collections.defaultdict(set),
+        "scripts": collections.Counter(),
+        "script_sessions": collections.defaultdict(set),
+        "errors": collections.Counter(),
+        "error_sessions": collections.defaultdict(list),
     }
     for path in files:
         sub = "/subagents/" in path
@@ -158,6 +243,15 @@ def scan(since, until):
                     for c in msg.get("content") or []:
                         if isinstance(c, dict) and c.get("type") == "tool_use":
                             tool_uses[c.get("id")] = (c.get("name"), c.get("input") or {})
+                            command = (c.get("input") or {}).get("command")
+                            if c.get("name") == "Bash" and isinstance(command, str):
+                                for shape in command_shapes(command):
+                                    r["shapes"][shape] += 1
+                                    r["shape_sessions"][shape].add(sid)
+                                key = inline_script_key(command)
+                                if key:
+                                    r["scripts"][key] += 1
+                                    r["script_sessions"][key].add(sid)
                             if not sub:
                                 r["tools"][c.get("name")] += 1
                     # A response is split into one line per content block, each
@@ -185,10 +279,17 @@ def scan(since, until):
                     content = msg.get("content")
                     if isinstance(content, list):
                         for c in content:
-                            if (isinstance(c, dict) and c.get("type") == "tool_result"
-                                    and DENIED.match(tool_result_text(c.get("content")))):
-                                name, inp = tool_uses.get(c.get("tool_use_id"), ("?", {}))
+                            if not (isinstance(c, dict) and c.get("type") == "tool_result"):
+                                continue
+                            name, inp = tool_uses.get(c.get("tool_use_id"), ("?", {}))
+                            if DENIED.match(tool_result_text(c.get("content"))):
                                 r["denied"][tool_label(name, inp)] += 1
+                            elif c.get("is_error"):
+                                key = error_key(name, c.get("content"))
+                                if key:
+                                    r["errors"][key] += 1
+                                    if sid and sid not in r["error_sessions"][key]:
+                                        r["error_sessions"][key].append(sid)
                     text = text_of(content)
                     if text is None or sub:
                         continue
@@ -227,6 +328,32 @@ def fmt_tokens(n):
 def latest_report():
     reports = sorted(glob.glob(os.path.join(REPORTS_DIR, "*.md")))
     return reports[-1] if reports else None
+
+
+def print_commands(r):
+    out = print
+    out("## Repeated commands (Bash, main sessions and subagents)")
+    for shape, n in r["shapes"].most_common(15):
+        out(f"{n} uses, {len(r['shape_sessions'][shape])} sessions: {shape}")
+    if not r["shapes"]:
+        out("none")
+    out("")
+    out("### Repeated inline scripts (python3 -c, python3 -, jq; digits shown as N)")
+    repeated = [(k, n) for k, n in r["scripts"].most_common(5) if n > 1]
+    for key, n in repeated:
+        shown = key if len(key) <= 160 else key[:160] + "…"
+        out(f"{n} uses, {len(r['script_sessions'][key])} sessions: {shown}")
+    if not repeated:
+        out("none")
+    out("")
+    out("## Tool errors (first line, digits shown as N)")
+    for key, n in r["errors"].most_common(10):
+        sessions = r["error_sessions"][key]
+        prefixes = ", ".join(s[:8] for s in sessions[:3])
+        out(f"{n} ({len(sessions)} sessions): {key}  [{prefixes}]")
+    if not r["errors"]:
+        out("none")
+    out("")
 
 
 def print_summary(r, since, until, max_prompts):
@@ -275,6 +402,7 @@ def print_summary(r, since, until, max_prompts):
     out("## Tool calls the user rejected")
     out(", ".join(f"{c} ×{n}" for c, n in r["denied"].most_common(20)) or "none")
     out("")
+    print_commands(r)
     prompts = r["prompts"]
     shown = prompts[-max_prompts:]
     out(f"## Prompts ({len(shown)} most recent of {len(prompts)}; session id prefix, project)")
@@ -291,6 +419,8 @@ def main():
     ap.add_argument("--check", action="store_true", help="print only the count of new prompts")
     ap.add_argument("--mark", action="store_true", help="record now as the end of the reviewed window")
     ap.add_argument("--max-prompts", type=int, default=150)
+    ap.add_argument("--commands-hours", type=float,
+                    help="print only repeated commands and tool errors, over the last N hours")
     args = ap.parse_args()
 
     now = time.time()
@@ -303,6 +433,13 @@ def main():
             if os.path.getmtime(f) < cutoff:
                 os.remove(f)
         print("marked", dt.datetime.fromtimestamp(now).isoformat(timespec="seconds"))
+        return
+    if args.commands_hours:
+        since = now - args.commands_hours * 3600
+        stamp = dt.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M")
+        print(f"# Commands window: {stamp} → now ({args.commands_hours:g}h)")
+        print("")
+        print_commands(scan(since, now))
         return
     since = now - args.hours * 3600 if args.hours else state.get("last_mark") or now - DEFAULT_HOURS * 3600
     r = scan(since, now)
